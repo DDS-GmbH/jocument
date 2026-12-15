@@ -155,11 +155,12 @@ public class ExcelGenerator {
     int loopSize = getLoopSize(loopBody);
     excelWriter.addRowToIgnore(row.getRowNum()); // ignore opening tag
     excelWriter.addRowToIgnore(loopBody.get(loopBody.size() - 1).getRowNum()); // ignore closing tag
+    var loopBodyWithoutTags = loopBody.subList(1, loopBody.size() - 1);  // remove loop opening and closing tag
     if (notInNestedLoop()) {
       // Insert all data after the template rows
       excelWriter.setSectionOffset(loopSize);
+      excelWriter.expectInsertedRows(countInsertedRows(row, loopBodyWithoutTags));
     }
-    var loopBodyWithoutTags = loopBody.subList(1, loopBody.size() - 1);  // remove loop opening and closing tag
     PlaceholderData placeholderData = getPlaceholderData(row);
     placeholderData.stream().forEach(placeholderResolver ->
         ExcelGenerator.apply(placeholderResolver, loopBodyWithoutTags, excelWriter, nestedLoopDepth + 1, options));
@@ -180,6 +181,44 @@ public class ExcelGenerator {
       rows = rows.subList(loopBodyWithoutTags.size() + 1, rows.size());
     }
     return rows;
+  }
+
+  /**
+   * Count the rows the loop starting at {@code loopStart} will insert, without writing anything.
+   * Mirrors {@link #generate()}: every row of a loop body is inserted as a new row (see {@link #handleRow(Row)}), once per iteration of each loop
+   * enclosing it.
+   *
+   * @param loopStart           The row with the opening tag of the loop
+   * @param loopBodyWithoutTags The rows between the opening and the closing tag of the loop
+   * @return The number of rows the loop will insert
+   */
+  private int countInsertedRows(Row loopStart, List<Row> loopBodyWithoutTags) {
+    return getPlaceholderData(loopStart).stream()
+        .mapToInt(placeholderResolver ->
+            new ExcelGenerator(loopBodyWithoutTags, excelWriter, placeholderResolver, nestedLoopDepth + 1, options).countInsertedRows())
+        .sum();
+  }
+
+  private int countInsertedRows() {
+    int insertedRows = 0;
+    List<Row> toProcess = rows;
+    while (!toProcess.isEmpty()) {
+      Row row = toProcess.get(0);
+      toProcess = toProcess.subList(1, toProcess.size());
+      try {
+        if (isLoopStart(row)) {
+          var loopBody = getLoopBody(row, toProcess);
+          var loopBodyWithoutTags = loopBody.subList(1, loopBody.size() - 1);
+          insertedRows += countInsertedRows(row, loopBodyWithoutTags);
+          toProcess = toProcess.subList(loopBodyWithoutTags.size() + 1, toProcess.size());
+        } else {
+          insertedRows++;
+        }
+      } catch (XmlValueDisconnectedException e) {
+        logger.debug("Not counting disconnected row", e);
+      }
+    }
+    return insertedRows;
   }
 
   private boolean notInNestedLoop() {
