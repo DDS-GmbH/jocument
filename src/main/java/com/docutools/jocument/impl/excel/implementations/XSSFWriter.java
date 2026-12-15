@@ -245,6 +245,8 @@ public class XSSFWriter implements ExcelWriter {
     int lastRowNum = currentSheet.getLastRowNum();
     if (insertionPoint <= lastRowNum) {
       int rowsToReserve = Math.max(MIN_RESERVED_ROWS, insertedRows);
+      // POI throws if a row would be moved past the last row of the sheet (1,048,576 in .xlsx), so reserve at most the rows left below the last
+      // row. The rows to insert now always get their room, even if that fails, just as when shifting row by row.
       int maxShift = workbook.getSpreadsheetVersion().getLastRowIndex() - lastRowNum;
       int shift = Math.max(toShift, Math.min(toShift + rowsToReserve, maxShift));
       logger.debug("Shifting rows {} to {} down by {}", insertionPoint, lastRowNum, shift);
