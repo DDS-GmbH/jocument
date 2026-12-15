@@ -50,11 +50,11 @@ public class XSSFWriter implements ExcelWriter {
    */
   private int insertedRows = 0;
   /**
-   * The index of the first of the empty rows which have been shifted free in advance for the rows the loop inserts.
+   * The index of the first of the empty rows which have been allocated in advance for the rows the loop inserts.
    */
   private int reservedRowsStart = 0;
   /**
-   * The number of empty rows starting at {@link #reservedRowsStart} which have been shifted free in advance.
+   * The number of empty rows starting at {@link #reservedRowsStart} which have been allocated in advance.
    */
   private int reservedRows = 0;
 
