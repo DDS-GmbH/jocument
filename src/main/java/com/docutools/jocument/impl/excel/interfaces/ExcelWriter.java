@@ -60,16 +60,6 @@ public interface ExcelWriter {
 
   void shiftRows(int startingRow, int loopBodySize);
 
-  /**
-   * Announce how many rows the outermost loop which starts now will insert. Implementations can use this to move the rows below the loop out
-   * of the way once, instead of once per inserted row. The number is only a hint: if it is wrong, the rows still have to end up in the same place.
-   *
-   * @param rows The number of rows the loop is expected to insert
-   */
-  default void expectInsertedRows(int rows) {
-    // only a hint, implementations which shift row by row do not need it
-  }
-
   void updateRowsWritten(int rows);
 
   void addRowToIgnore(int row);

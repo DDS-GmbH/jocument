@@ -4,6 +4,8 @@ import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.equalTo;
 
 import java.io.IOException;
+import java.util.stream.IntStream;
+import java.util.stream.Stream;
 import org.apache.poi.ss.usermodel.Row;
 import org.apache.poi.ss.usermodel.Sheet;
 import org.apache.poi.xssf.usermodel.XSSFWorkbook;
@@ -15,7 +17,7 @@ import org.junit.jupiter.api.Test;
 
 /**
  * Tests the row reservation of {@link XSSFWriter}, driving it the way {@link ExcelGenerator} does for a loop with one body row.
- * However many rows {@link XSSFWriter#expectInsertedRows(int)} announces, the rows have to end up where shifting once per inserted row puts them.
+ * However the rows below the loop are reserved, the rows have to end up where shifting once per inserted row puts them.
  */
 @DisplayName("XSSF Writer Tests")
 @Tag("automated")
@@ -51,10 +53,8 @@ class XSSFWriterTest {
   }
 
   @Test
-  @DisplayName("Should insert the rows above the rows below the loop when the expected number of rows is inserted.")
-  void shouldInsertExpectedRows() {
-    writer.expectInsertedRows(3);
-
+  @DisplayName("Should insert the rows above the rows below the loop without leaving unused reserved rows.")
+  void shouldInsertRowsAboveRowsBelowLoop() {
     insertRow("Item 1");
     insertRow("Item 2");
     insertRow("Item 3");
@@ -64,35 +64,21 @@ class XSSFWriterTest {
   }
 
   @Test
-  @DisplayName("Should not leave empty rows when fewer rows than expected are inserted.")
-  void shouldReleaseUnusedRows() {
-    writer.expectInsertedRows(10);
+  @DisplayName("Should reserve more rows whenever the reserved rows run out.")
+  void shouldReserveMoreRowsWhenTheyRunOut() {
+    String[] items = IntStream.rangeClosed(1, 1_000).mapToObj(i -> "Item " + i).toArray(String[]::new);
 
-    insertRow("Item 1");
-    insertRow("Item 2");
+    for (String item : items) {
+      insertRow(item);
+    }
     writer.finishLoopProcessing(LOOP_START, LOOP_SIZE);
 
-    assertRows("Item 1", "Item 2", "Footer 1", "Footer 2");
-  }
-
-  @Test
-  @DisplayName("Should keep shifting row by row when more rows than expected are inserted.")
-  void shouldShiftRowByRowWhenMoreRowsAreInserted() {
-    writer.expectInsertedRows(1);
-
-    insertRow("Item 1");
-    insertRow("Item 2");
-    insertRow("Item 3");
-    writer.finishLoopProcessing(LOOP_START, LOOP_SIZE);
-
-    assertRows("Item 1", "Item 2", "Item 3", "Footer 1", "Footer 2");
+    assertRows(Stream.concat(Stream.of(items), Stream.of("Footer 1", "Footer 2")).toArray(String[]::new));
   }
 
   @Test
   @DisplayName("Should give the same layout as shifting row by row when a row is inserted after a gap.")
-  void shouldShiftRowByRowAfterGap() {
-    writer.expectInsertedRows(3);
-
+  void shouldKeepRowByRowLayoutAfterGap() {
     insertRow("Item 1");
     writer.updateRowsWritten(1); // the next row is inserted one row further down
     insertRow("Item 2");
@@ -105,8 +91,6 @@ class XSSFWriterTest {
   @Test
   @DisplayName("Should use up reserved rows which are written without shifting first.")
   void shouldUseReservedRowsWrittenWithoutShifting() {
-    writer.expectInsertedRows(2);
-
     insertRow("Item 1");
     // like a custom placeholder writing an additional row
     writer.newRow(sheet.getRow(LOOP_BODY));
