@@ -27,6 +27,10 @@ import org.apache.poi.xssf.usermodel.XSSFFont;
  */
 public class XSSFWriter implements ExcelWriter {
   private static final Logger logger = LogManager.getLogger();
+  /**
+   * The number of rows the first reservation of a loop allocates in advance, see {@link #shiftRows(int, int)}.
+   */
+  private static final int MIN_RESERVED_ROWS = 64;
 
   private final Workbook workbook;
   private final CreationHelper creationHelper;
@@ -41,6 +45,18 @@ public class XSSFWriter implements ExcelWriter {
   private int rightMostColumn = -1;
   private int rowsWritten = 0;
   private int sectionOffset = 0;
+  /**
+   * The number of rows the current outermost loop has inserted so far, which sizes the next reservation, see {@link #shiftRows(int, int)}.
+   */
+  private int insertedRows = 0;
+  /**
+   * The index of the first of the empty rows which have been allocated in advance for the rows the loop inserts.
+   */
+  private int reservedRowsStart = 0;
+  /**
+   * The number of empty rows starting at {@link #reservedRowsStart} which have been allocated in advance.
+   */
+  private int reservedRows = 0;
 
   /**
    * Creates a new SXSSFWriter.
@@ -57,10 +73,14 @@ public class XSSFWriter implements ExcelWriter {
 
   @Override
   public void newRow(Row row) {
-    logger.debug("Creating new row {}",
-        row.getRowNum() + sectionOffset + rowsWritten - rowsToIgnore.headSet(row.getRowNum()).size()); //row num is 0 based
-    currentRow = currentSheet.createRow(
-        row.getRowNum() + sectionOffset + rowsWritten - rowsToIgnore.headSet(row.getRowNum()).size());
+    int rowNum = row.getRowNum() + sectionOffset + rowsWritten - rowsToIgnore.headSet(row.getRowNum()).size(); //row num is 0 based
+    logger.debug("Creating new row {}", rowNum);
+    if (reservedRows > 0 && rowNum == reservedRowsStart) {
+      // a row written without shifting first (e.g. by a custom placeholder) takes up the next reserved row
+      reservedRowsStart++;
+      reservedRows--;
+    }
+    currentRow = currentSheet.createRow(rowNum);
     currentRow.setHeight(row.getHeight());
     if (row.isFormatted()) {
       currentRow.setRowStyle(cellStyleMap.computeIfAbsent((int) row.getRowStyle().getIndex(), i -> copyStyle(row.getRowStyle())));
@@ -195,14 +215,64 @@ public class XSSFWriter implements ExcelWriter {
     }
   }
 
+  /**
+   * Make room for {@code toShift} new rows at the insertion point of the template row {@code startingRow} by shifting the rows below it down.
+   *
+   * <p>Every call to {@link Sheet#shiftRows(int, int, int)} costs time proportional to the number of rows in the sheet, no matter how many rows
+   * move. Shifting once per inserted row thus takes quadratic time when there are rows below the loop. Because of this, the rows below are moved
+   * down further than needed, and the following insertions use up these reserved rows. Whenever they run out, as many rows as the loop has inserted
+   * so far are reserved again, so the rows below a loop are only shifted a logarithmic number of times. If a row is inserted anywhere else, the
+   * reserved rows are released and the reservation starts over at that row. Unused reserved rows are released when the loop has been processed,
+   * which gives the same layout as if every row had been shifted on its own.
+   *
+   * @param startingRow The template row whose copy is inserted
+   * @param toShift     The number of rows to make room for
+   */
   @Override
   public void shiftRows(int startingRow, int toShift) {
     //rows are 1 indexed, row nums 0
-    if (startingRow + sectionOffset + rowsWritten - rowsToIgnore.headSet(startingRow).size()
-        <= currentSheet.getLastRowNum()) {
-      currentSheet.shiftRows(startingRow + sectionOffset + rowsWritten - rowsToIgnore.headSet(startingRow).size(),
-          currentSheet.getLastRowNum(),
-          toShift);
+    int insertionPoint = startingRow + sectionOffset + rowsWritten - rowsToIgnore.headSet(startingRow).size();
+    if (reservedRows > 0) {
+      if (insertionPoint == reservedRowsStart && toShift <= reservedRows) {
+        reservedRowsStart += toShift;
+        reservedRows -= toShift;
+        insertedRows += toShift;
+        return;
+      }
+      logger.debug("Row inserted at {} instead of {}, releasing the reserved rows", insertionPoint, reservedRowsStart);
+      releaseReservedRows();
+    }
+    int lastRowNum = currentSheet.getLastRowNum();
+    if (insertionPoint <= lastRowNum) {
+      int rowsToReserve = Math.max(MIN_RESERVED_ROWS, insertedRows);
+      // POI throws if a row would be moved past the last row of the sheet (1,048,576 in .xlsx), so reserve at most the rows left below the last
+      // row. If not even the rows to insert now fit, the rows below the loop cannot be kept, so fail with a message saying so.
+      int maxShift = workbook.getSpreadsheetVersion().getLastRowIndex() - lastRowNum;
+      if (toShift > maxShift) {
+        throw new IllegalStateException("Cannot insert %d row(s) at row %d: the rows below would be moved past the last row of the sheet (%d)"
+            .formatted(toShift, insertionPoint + 1, workbook.getSpreadsheetVersion().getMaxRows()));
+      }
+      int shift = Math.min(toShift + rowsToReserve, maxShift);
+      logger.debug("Shifting rows {} to {} down by {}", insertionPoint, lastRowNum, shift);
+      currentSheet.shiftRows(insertionPoint, lastRowNum, shift);
+      reservedRowsStart = insertionPoint + toShift;
+      reservedRows = shift - toShift;
+    }
+    insertedRows += toShift;
+  }
+
+  /**
+   * Shift the rows below the reserved rows back up, so no empty rows are left where the expected rows have not been inserted.
+   */
+  private void releaseReservedRows() {
+    if (reservedRows > 0) {
+      int firstRowBelow = reservedRowsStart + reservedRows;
+      int lastRowNum = currentSheet.getLastRowNum();
+      if (firstRowBelow <= lastRowNum) {
+        logger.debug("Releasing {} unused reserved rows at {}", reservedRows, reservedRowsStart);
+        currentSheet.shiftRows(firstRowBelow, lastRowNum, -reservedRows);
+      }
+      reservedRows = 0;
     }
   }
 
@@ -223,6 +293,8 @@ public class XSSFWriter implements ExcelWriter {
 
   @Override
   public void finishLoopProcessing(int rowNum, int loopSize) {
+    releaseReservedRows();
+    this.insertedRows = 0;
     this.deleteRows(rowNum, loopSize);
     this.sectionOffset = 0;
     this.rowsWritten = 0;

@@ -19,6 +19,7 @@ import com.docutools.jocument.TestUtils;
 import com.docutools.jocument.impl.CustomPlaceholderRegistryImpl;
 import com.docutools.jocument.impl.ReflectionResolver;
 import com.docutools.jocument.sample.model.Captain;
+import com.docutools.jocument.sample.model.PlanetServiceInfo;
 import com.docutools.jocument.sample.model.SampleModelData;
 import com.docutools.jocument.sample.model.Service;
 import com.docutools.jocument.sample.model.Uniform;
@@ -38,7 +39,10 @@ import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
 import java.util.Optional;
+import java.util.stream.IntStream;
 import org.apache.poi.ss.usermodel.CellType;
+import org.apache.poi.ss.usermodel.FillPatternType;
+import org.apache.poi.ss.usermodel.IndexedColors;
 import org.apache.poi.ss.util.CellRangeAddress;
 import org.apache.poi.xssf.usermodel.XSSFCellStyle;
 import org.apache.poi.xssf.usermodel.XSSFFont;
@@ -709,5 +713,65 @@ class ExcelGeneratorTest {
         var sumCell = workbook.getSheetAt(0).getRow(7).getCell(13);
         assertThat(sumCell.getNumericCellValue(), closeTo(3.0, 0.001));
         assertThat(workbook.getForceFormulaRecalculation(), is(true));
+    }
+
+    @Test
+    @DisplayName("Should keep the rows below a large nested loop after the generated rows, without shifting them once per row.")
+    void shouldKeepRowsBelowLargeNestedLoop() throws InterruptedException, IOException {
+        // Arrange
+        // Like docu tools' default task list template: a nested loop followed by many empty, but formatted rows (sc-66754).
+        int services = 40;
+        int planetsPerService = 50;
+        int trailingRows = 2000;
+        Path templatePath = Files.createTempFile("jocument-trailing-rows-template", ".xlsx");
+        try (XSSFWorkbook templateWorkbook = new XSSFWorkbook()) {
+            var sheet = templateWorkbook.createSheet("Report");
+            sheet.createRow(0).createCell(0).setCellValue("Header");
+            sheet.createRow(1).createCell(0).setCellValue("{{services}}");
+            sheet.createRow(2).createCell(0).setCellValue("{{shipName}}");
+            sheet.createRow(3).createCell(0).setCellValue("{{visitedPlanets}}");
+            sheet.createRow(4).createCell(0).setCellValue("{{planetName}}");
+            sheet.createRow(5).createCell(0).setCellValue("{{/visitedPlanets}}");
+            sheet.createRow(6).createCell(0).setCellValue("{{/services}}");
+            sheet.createRow(7).createCell(0).setCellValue("Footer");
+            sheet.addMergedRegion(new CellRangeAddress(7, 7, 0, 1));
+            var rowStyle = templateWorkbook.createCellStyle();
+            rowStyle.setFillForegroundColor(IndexedColors.LIGHT_YELLOW.getIndex());
+            rowStyle.setFillPattern(FillPatternType.SOLID_FOREGROUND);
+            for (int i = 8; i < 8 + trailingRows; i++) {
+                sheet.createRow(i).setRowStyle(rowStyle);
+            }
+            try (OutputStream os = Files.newOutputStream(templatePath)) {
+                templateWorkbook.write(os);
+            }
+        }
+        List<Service> serviceList = IntStream.range(0, services)
+            .mapToObj(s -> new Service("Ship " + s, IntStream.range(0, planetsPerService)
+                .mapToObj(p -> new PlanetServiceInfo("Planet " + s + "-" + p, List.of()))
+                .toList()))
+            .toList();
+        PlaceholderResolver resolver = new ReflectionResolver(new Captain("Test", 1, Uniform.Blue, null, serviceList, null, "calm"));
+        Template template = Template.from(templatePath).orElseThrow();
+
+        // Act
+        Document document = template.startGeneration(resolver);
+        document.blockUntilCompletion(30_000L); // shifting the rows below the loop once per generated row takes minutes here
+
+        // Assert
+        assertThat(document.completed(), is(true));
+        workbook = TestUtils.getXSSFWorkbookFromDocument(document);
+        var sheet = workbook.getSheetAt(0);
+        assertThat(sheet.getRow(0).getCell(0).getStringCellValue(), equalTo("Header"));
+        int rowNum = 1;
+        for (int s = 0; s < services; s++) {
+            assertThat(sheet.getRow(rowNum++).getCell(0).getStringCellValue(), equalTo("Ship " + s));
+            for (int p = 0; p < planetsPerService; p++) {
+                assertThat(sheet.getRow(rowNum++).getCell(0).getStringCellValue(), equalTo("Planet " + s + "-" + p));
+            }
+        }
+        assertThat(sheet.getRow(rowNum).getCell(0).getStringCellValue(), equalTo("Footer"));
+        assertThat(sheet.getMergedRegions(), equalTo(List.of(new CellRangeAddress(rowNum, rowNum, 0, 1))));
+        assertThat(sheet.getLastRowNum(), equalTo(rowNum + trailingRows));
+        assertThat(sheet.getRow(rowNum + trailingRows).isFormatted(), is(true));
     }
 }
