@@ -1,7 +1,9 @@
 package com.docutools.jocument.impl.excel.implementations;
 
 import static org.hamcrest.MatcherAssert.assertThat;
+import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import java.io.IOException;
 import java.util.stream.IntStream;
@@ -100,6 +102,16 @@ class XSSFWriterTest {
     writer.finishLoopProcessing(LOOP_START, LOOP_SIZE);
 
     assertRows("Item 1", "Item 1, continued", "Item 2", "Footer 1", "Footer 2");
+  }
+
+  @Test
+  @DisplayName("Should fail with a clear message when the rows below the loop would be moved past the last row of the sheet.")
+  void shouldFailWhenRowsBelowDoNotFit() {
+    sheet.createRow(workbook.getSpreadsheetVersion().getLastRowIndex()).createCell(0).setCellValue("Last row");
+
+    var exception = assertThrows(IllegalStateException.class, () -> writer.shiftRows(LOOP_BODY, 1));
+
+    assertThat(exception.getMessage(), containsString("past the last row of the sheet (1048576)"));
   }
 
   private void insertRow(String text) {
